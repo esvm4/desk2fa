@@ -16,7 +16,7 @@ from .vault import (
     vault_exists,
     get_vault_path,
 )
-from .models import OTPEntry
+from .models import OTPEntry, OTPType, Algorithm
 
 
 def clear_screen():
@@ -396,6 +396,128 @@ def cmd_passwd(args):
     return 0
 
 
+def cmd_add(args):
+    """Add an account manually."""
+    if not vault_exists():
+        print(f"Error: vault not found at {get_vault_path()}", file=sys.stderr)
+        print("Run 'otp import FILE' first to create a vault", file=sys.stderr)
+        return 1
+
+    password = prompt_password()
+
+    try:
+        entries = load_vault(password)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    # Prompt for account details
+    print("\nAdd new account:\n")
+
+    name = input("Name: ").strip()
+    if not name:
+        print("Error: name cannot be empty", file=sys.stderr)
+        return 1
+
+    issuer = input("Issuer (optional, press Enter to skip): ").strip()
+    if not issuer:
+        issuer = None
+
+    secret = input("Secret (base32): ").strip()
+    if not secret:
+        print("Error: secret cannot be empty", file=sys.stderr)
+        return 1
+
+    # Remove spaces from secret
+    secret = secret.replace(' ', '')
+
+    # Validate base32
+    import base64
+    try:
+        base64.b32decode(secret)
+    except Exception:
+        print("Error: invalid base32 secret", file=sys.stderr)
+        return 1
+
+    # Algorithm
+    algo_input = input("Algorithm (SHA1/SHA256/SHA512) [SHA1]: ").strip().upper()
+    if not algo_input:
+        algorithm = Algorithm.SHA1
+    else:
+        try:
+            algorithm = Algorithm(algo_input)
+        except ValueError:
+            print(f"Error: unsupported algorithm {algo_input}", file=sys.stderr)
+            return 1
+
+    # Digits
+    digits_input = input("Digits (6/8) [6]: ").strip()
+    if not digits_input:
+        digits = 6
+    else:
+        try:
+            digits = int(digits_input)
+            if digits not in (6, 8):
+                print("Error: digits must be 6 or 8", file=sys.stderr)
+                return 1
+        except ValueError:
+            print("Error: digits must be a number", file=sys.stderr)
+            return 1
+
+    # Period
+    period_input = input("Period in seconds [30]: ").strip()
+    if not period_input:
+        period = 30
+    else:
+        try:
+            period = int(period_input)
+            if period < 1:
+                print("Error: period must be positive", file=sys.stderr)
+                return 1
+        except ValueError:
+            print("Error: period must be a number", file=sys.stderr)
+            return 1
+
+    # Create entry
+    entry = OTPEntry(
+        name=name,
+        issuer=issuer,
+        secret=secret,
+        otp_type=OTPType.TOTP,
+        algorithm=algorithm,
+        digits=digits,
+        period=period
+    )
+
+    # Show summary
+    print(f"\nAdd account '{name}'?")
+    print(f"  Issuer: {issuer or '(none)'}")
+    print(f"  Algorithm: {algorithm.value}")
+    print(f"  Digits: {digits}")
+    print(f"  Period: {period}s")
+    print()
+
+    response = input("Confirm [y/N]: ").strip().lower()
+    if response != 'y':
+        print("Add cancelled")
+        return 0
+
+    # Add to vault
+    entries.append(entry)
+
+    try:
+        save_vault(entries, password)
+    except Exception:
+        print("Error: failed to save vault", file=sys.stderr)
+        return 1
+
+    print(f"Added '{name}'")
+    return 0
+
+
 def main():
     """Main entry point."""
     parser = argparse.ArgumentParser(
@@ -435,6 +557,9 @@ def main():
     # Passwd command
     passwd_parser = subparsers.add_parser('passwd', help='Change vault password')
 
+    # Add command
+    add_parser = subparsers.add_parser('add', help='Add an account manually')
+
     # Parse arguments
     args = parser.parse_args()
 
@@ -451,6 +576,8 @@ def main():
         return cmd_remove(args)
     elif args.command == 'passwd':
         return cmd_passwd(args)
+    elif args.command == 'add':
+        return cmd_add(args)
     else:
         # Default: list all accounts in live mode
         return cmd_list(argparse.Namespace(live=True))

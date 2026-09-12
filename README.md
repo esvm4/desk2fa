@@ -144,6 +144,46 @@ shred -u ~/aegis-export.json
 rm ~/aegis-export.json
 ```
 
+### Add Account Manually
+
+Add a single account without an Aegis export:
+
+```bash
+otp add
+```
+
+You'll be prompted for:
+- **Name**: Account name (required)
+- **Issuer**: Service name (optional)
+- **Secret**: Base32-encoded TOTP secret (required)
+- **Algorithm**: SHA1, SHA256, or SHA512 (default: SHA1)
+- **Digits**: 6 or 8 (default: 6)
+- **Period**: Seconds per code (default: 30)
+
+Example:
+
+```
+Add new account:
+
+Name: GitHub
+Issuer (optional, press Enter to skip): GitHub
+Secret (base32): JBSWY3DPEHPK3PXP
+Algorithm (SHA1/SHA256/SHA512) [SHA1]: 
+Digits (6/8) [6]: 
+Period in seconds [30]: 
+
+Add account 'GitHub'?
+  Issuer: GitHub
+  Algorithm: SHA1
+  Digits: 6
+  Period: 30s
+
+Confirm [y/N]: y
+Added 'GitHub'
+```
+
+**Note**: You must have a vault before using `otp add`. Run `otp import FILE` first to create one.
+
 ### List All Accounts
 
 ```bash
@@ -286,6 +326,20 @@ Then import again to create a new vault with a new password.
 Both 6-digit and 8-digit codes are supported.
 Custom periods (not just 30 seconds) are supported.
 
+## Command Reference
+
+| Command | Description |
+|---------|-------------|
+| `otp import FILE` | Import from Aegis export |
+| `otp add` | Add account manually |
+| `otp` / `otp list` | List all accounts with codes |
+| `otp show NAME` | Show code for specific account |
+| `otp search QUERY` | Search accounts |
+| `otp remove NAME` | Remove an account |
+| `otp passwd` | Change vault password |
+| `otp --help` | Show help |
+| `otp --version` | Show version |
+
 ## Creating a Standalone Executable
 
 You can create a standalone executable using PyInstaller:
@@ -341,7 +395,6 @@ mv vault ~/.local/share/otp-cli/
 
 - **No HOTP support**: Currently only TOTP (time-based) is implemented
 - **No clipboard integration**: You must type codes manually
-- **No automatic refresh**: Run `otp` again to see updated codes
 - **No export functionality**: Deliberately omitted for security (exporting all secrets defeats the vault's purpose)
 - **No GUI**: Command-line only by design
 - **No cloud sync**: Offline-only by design

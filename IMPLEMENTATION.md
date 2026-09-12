@@ -64,6 +64,11 @@ pip install -e .
 otp import ~/aegis-export.json
 ```
 
+**Add Account Manually:**
+```bash
+otp add
+```
+
 **List All Accounts:**
 ```bash
 otp
@@ -111,6 +116,7 @@ otp show github --plain
 
 **CLI Commands:**
 - `otp import FILE` - Import from Aegis export
+- `otp add` - Add account manually
 - `otp` or `otp list` - List all accounts with codes
 - `otp show NAME` - Show code for specific account
 - `otp search QUERY` - Search accounts
@@ -182,7 +188,6 @@ To use with your actual Aegis export:
 ### Limitations
 
 - No HOTP support (only TOTP)
-- No automatic code refresh
 - No clipboard integration
 - No export functionality (by design)
 - No GUI (by design)
