@@ -1,0 +1,460 @@
+"""Command-line interface for OTP CLI."""
+
+import argparse
+import getpass
+import sys
+import time
+from pathlib import Path
+from typing import List, Optional
+
+from . import __version__
+from .aegis import parse_aegis_export, validate_import
+from .totp import generate_totp, get_remaining_time
+from .vault import (
+    save_vault,
+    load_vault,
+    vault_exists,
+    get_vault_path,
+)
+from .models import OTPEntry
+
+
+def clear_screen():
+    """Clear terminal screen."""
+    print("\033[2J\033[H", end='')
+
+
+def prompt_password(new_vault: bool = False) -> str:
+    """Prompt for vault password."""
+    if new_vault:
+        password = getpass.getpass("Enter new vault password: ")
+        if not password:
+            print("Error: password cannot be empty", file=sys.stderr)
+            sys.exit(1)
+
+        confirm = getpass.getpass("Confirm password: ")
+        if password != confirm:
+            print("Error: passwords do not match", file=sys.stderr)
+            sys.exit(1)
+
+        return password
+    else:
+        return getpass.getpass("Vault password: ")
+
+
+def cmd_import(args):
+    """Import entries from Aegis export file."""
+    file_path = Path(args.file)
+
+    if not file_path.exists():
+        print(f"Error: file not found: {file_path}", file=sys.stderr)
+        return 1
+
+    # Parse Aegis export
+    entries, unsupported, errors = parse_aegis_export(file_path)
+
+    if errors:
+        for error in errors:
+            print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+    if not entries:
+        print("No supported entries found in export file", file=sys.stderr)
+        return 1
+
+    # Show import summary
+    totp_count, hotp_count, _ = validate_import(entries)
+
+    print("\nAegis import\n")
+    print("Found:")
+    print(f"  {totp_count} TOTP accounts")
+    print(f"  {hotp_count} HOTP accounts")
+    if unsupported:
+        print(f"  {len(unsupported)} unsupported entries")
+    print()
+
+    # Check if vault exists
+    vault_path = get_vault_path()
+    is_new_vault = not vault_exists(vault_path)
+
+    if is_new_vault:
+        print("Import these accounts into a new encrypted vault? [y/N]: ", end='')
+    else:
+        print("Merge these accounts into your existing encrypted vault? [y/N]: ", end='')
+
+    response = input().strip().lower()
+    if response != 'y':
+        print("Import cancelled")
+        return 0
+
+    # Get password
+    password = prompt_password(new_vault=is_new_vault)
+
+    # Load existing entries if vault exists
+    existing_entries = []
+    if not is_new_vault:
+        try:
+            existing_entries = load_vault(password, vault_path)
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+
+    # Merge entries, detecting duplicates by UUID
+    existing_uuids = {e.uuid for e in existing_entries if e.uuid}
+    added = []
+    skipped = []
+
+    for entry in entries:
+        if entry.uuid in existing_uuids:
+            skipped.append(entry.name)
+        else:
+            added.append(entry)
+            existing_entries.append(entry)
+
+    # Save vault
+    try:
+        save_vault(existing_entries, password, vault_path)
+    except Exception:
+        # Don't expose exception details that might contain secrets
+        print("Error: failed to save vault", file=sys.stderr)
+        return 1
+
+    # Report results
+    if added:
+        print(f"\nImported {len(added)} accounts")
+    if skipped:
+        print(f"Skipped {len(skipped)} duplicate accounts")
+
+    if is_new_vault:
+        print(f"\nVault created at: {vault_path}")
+        print("\nImportant: Securely delete the plaintext Aegis export file.")
+        print("Anyone with access to it can generate your OTP codes.")
+
+    return 0
+
+
+def cmd_list(args):
+    """List all accounts with current TOTP codes."""
+    if not vault_exists():
+        print(f"Error: vault not found at {get_vault_path()}", file=sys.stderr)
+        print("Run 'otp import FILE' to create a vault", file=sys.stderr)
+        return 1
+
+    password = prompt_password()
+
+    try:
+        entries = load_vault(password)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    if not entries:
+        print("Vault is empty")
+        return 0
+
+    # Live mode: refresh every second
+    if args.live and not getattr(args, 'no_live', False):
+        try:
+            while True:
+                clear_screen()
+                print("\nOTP Vault (live) - Press Ctrl+C to exit\n")
+
+                for idx, entry in enumerate(entries, 1):
+                    try:
+                        code = generate_totp(entry)
+                        remaining = get_remaining_time(entry)
+                        # Color code based on time remaining
+                        if remaining <= 5:
+                            color = "\033[91m"  # Red
+                        elif remaining <= 10:
+                            color = "\033[93m"  # Yellow
+                        else:
+                            color = "\033[92m"  # Green
+                        reset = "\033[0m"
+
+                        print(f"{idx}. {entry.name:<25} {color}{code}{reset}   {remaining:2d}s")
+                    except Exception:
+                        print(f"{idx}. {entry.name:<25} [error]")
+
+                print()
+                sys.stdout.flush()
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("\nExiting live mode")
+            return 0
+
+    # Static mode: show once
+    print("\nOTP Vault\n")
+
+    for idx, entry in enumerate(entries, 1):
+        try:
+            code = generate_totp(entry)
+            remaining = get_remaining_time(entry)
+            print(f"{idx}. {entry.name:<25} {code}   {remaining:2d}s")
+        except Exception:
+            print(f"{idx}. {entry.name:<25} [error]")
+
+    print()
+    return 0
+
+
+def cmd_show(args):
+    """Show current OTP for a specific account."""
+    if not vault_exists():
+        print(f"Error: vault not found at {get_vault_path()}", file=sys.stderr)
+        return 1
+
+    password = prompt_password()
+
+    try:
+        entries = load_vault(password)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    # Find matching entry
+    query = args.name.lower()
+
+    # Check if query is a number (for disambiguation)
+    if query.isdigit():
+        num = int(query)
+        if 1 <= num <= len(entries):
+            entry = entries[num - 1]
+        else:
+            print(f"Error: invalid number {num}. Use 1-{len(entries)}", file=sys.stderr)
+            return 1
+    else:
+        matches = [
+            e for e in entries
+            if query in e.name.lower() or (e.issuer and query in e.issuer.lower())
+        ]
+
+        if not matches:
+            print(f"Error: no account matching '{args.name}'", file=sys.stderr)
+            return 1
+
+        if len(matches) > 1:
+            print(f"Multiple matching accounts:\n")
+            for idx, entry in enumerate(matches, 1):
+                issuer_str = f" — {entry.issuer}" if entry.issuer else ""
+                print(f"{idx}. {entry.name}{issuer_str}")
+            print(f"\nUse: otp <number>")
+            return 1
+
+        entry = matches[0]
+
+    try:
+        code = generate_totp(entry)
+        remaining = get_remaining_time(entry)
+
+        if args.plain:
+            print(code)
+        else:
+            print(f"\n{entry.name}")
+            print(code)
+            print(f"\nExpires in: {remaining} seconds\n")
+
+    except Exception:
+        print("Error generating OTP", file=sys.stderr)
+        return 1
+
+    return 0
+
+
+def cmd_search(args):
+    """Search accounts by name or issuer."""
+    if not vault_exists():
+        print(f"Error: vault not found at {get_vault_path()}", file=sys.stderr)
+        return 1
+
+    password = prompt_password()
+
+    try:
+        entries = load_vault(password)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    query = args.query.lower()
+    matches = [
+        e for e in entries
+        if query in e.name.lower() or (e.issuer and query in e.issuer.lower())
+    ]
+
+    if not matches:
+        print(f"No accounts matching '{args.query}'")
+        return 0
+
+    print(f"\nFound {len(matches)} account(s):\n")
+    for idx, entry in enumerate(matches, 1):
+        try:
+            code = generate_totp(entry)
+            remaining = get_remaining_time(entry)
+            print(f"{idx}. {entry.name:<12} {code}   {remaining}s")
+        except Exception:
+            print(f"{idx}. {entry.name:<12} [error]")
+
+    print()
+    return 0
+
+
+def cmd_remove(args):
+    """Remove an account from the vault."""
+    if not vault_exists():
+        print(f"Error: vault not found at {get_vault_path()}", file=sys.stderr)
+        return 1
+
+    password = prompt_password()
+
+    try:
+        entries = load_vault(password)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    # Find matching entry
+    query = args.name.lower()
+    matches = [
+        e for e in entries
+        if query in e.name.lower() or (e.issuer and query in e.issuer.lower())
+    ]
+
+    if not matches:
+        print(f"Error: no account matching '{args.name}'", file=sys.stderr)
+        return 1
+
+    if len(matches) > 1:
+        print(f"Multiple matching accounts:\n")
+        for idx, entry in enumerate(matches, 1):
+            issuer_str = f" — {entry.issuer}" if entry.issuer else ""
+            print(f"{idx}. {entry.name}{issuer_str}")
+        print(f"\nUse: otp remove <number>")
+        return 1
+
+    entry = matches[0]
+
+    print(f"Remove account '{entry.name}'? [y/N]: ", end='')
+    response = input().strip().lower()
+    if response != 'y':
+        print("Removal cancelled")
+        return 0
+
+    entries.remove(entry)
+
+    try:
+        save_vault(entries, password)
+    except Exception:
+        # Don't expose exception details that might contain secrets
+        print("Error: failed to save vault", file=sys.stderr)
+        return 1
+
+    print(f"Removed '{entry.name}'")
+    return 0
+
+
+def cmd_passwd(args):
+    """Change vault password."""
+    if not vault_exists():
+        print(f"Error: vault not found at {get_vault_path()}", file=sys.stderr)
+        return 1
+
+    # Get current password
+    current_password = prompt_password()
+
+    try:
+        entries = load_vault(current_password)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    # Get new password
+    new_password = prompt_password(new_vault=True)
+
+    # Save with new password
+    try:
+        save_vault(entries, new_password)
+    except Exception:
+        print("Error: failed to save vault", file=sys.stderr)
+        return 1
+
+    print("Password changed successfully")
+    return 0
+
+
+def main():
+    """Main entry point."""
+    parser = argparse.ArgumentParser(
+        prog='otp',
+        description='Offline TOTP authenticator with encrypted vault'
+    )
+    parser.add_argument(
+        '--version',
+        action='version',
+        version=f'%(prog)s {__version__}'
+    )
+
+    subparsers = parser.add_subparsers(dest='command', help='Commands')
+
+    # Import command
+    import_parser = subparsers.add_parser('import', help='Import from Aegis export')
+    import_parser.add_argument('file', help='Path to Aegis JSON export file')
+
+    # List command
+    list_parser = subparsers.add_parser('list', help='List all accounts')
+    list_parser.add_argument('--live', '-l', action='store_true', help='Live refresh mode (default)')
+    list_parser.add_argument('--no-live', action='store_true', help='Static mode (no refresh)')
+
+    # Show command (also default when NAME is provided)
+    show_parser = subparsers.add_parser('show', help='Show OTP for account')
+    show_parser.add_argument('name', help='Account name or search term')
+    show_parser.add_argument('--plain', action='store_true', help='Output code only')
+
+    # Search command
+    search_parser = subparsers.add_parser('search', help='Search accounts')
+    search_parser.add_argument('query', help='Search query')
+
+    # Remove command
+    remove_parser = subparsers.add_parser('remove', help='Remove an account')
+    remove_parser.add_argument('name', help='Account name')
+
+    # Passwd command
+    passwd_parser = subparsers.add_parser('passwd', help='Change vault password')
+
+    # Parse arguments
+    args = parser.parse_args()
+
+    # Handle commands
+    if args.command == 'import':
+        return cmd_import(args)
+    elif args.command == 'list':
+        return cmd_list(args)
+    elif args.command == 'show':
+        return cmd_show(args)
+    elif args.command == 'search':
+        return cmd_search(args)
+    elif args.command == 'remove':
+        return cmd_remove(args)
+    elif args.command == 'passwd':
+        return cmd_passwd(args)
+    else:
+        # Default: list all accounts in live mode
+        return cmd_list(argparse.Namespace(live=True))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

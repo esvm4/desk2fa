@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "otp-cli"
+version = "0.1.0"
+description = "Offline TOTP authenticator with encrypted vault"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pyotp>=2.9.0",
+    "cryptography>=41.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+]
+
+[project.scripts]
+otp = "otp.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
