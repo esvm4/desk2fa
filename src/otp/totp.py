@@ -1,6 +1,7 @@
 """TOTP generation and time tracking."""
 
 import time
+import warnings
 from typing import Optional
 import pyotp
 from .models import OTPEntry, Algorithm
@@ -31,12 +32,18 @@ def generate_totp(entry: OTPEntry, timestamp: Optional[float] = None) -> str:
     if not digest:
         raise ValueError(f"Unsupported algorithm: {entry.algorithm}")
 
-    totp = pyotp.TOTP(
-        entry.secret,
-        digits=entry.digits,
-        interval=entry.period,
-        digest=digest
-    )
+    # pyotp warns for secrets under 128 bits. Many services (GitHub, some
+    # banks) issue shorter secrets, which are still valid for TOTP, so the
+    # warning is suppressed for the object we build rather than shown on
+    # every listing. The code is generated the same either way.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pyotp.InsecureSecretWarning)
+        totp = pyotp.TOTP(
+            entry.secret,
+            digits=entry.digits,
+            interval=entry.period,
+            digest=digest
+        )
 
     if timestamp is None:
         return totp.now()

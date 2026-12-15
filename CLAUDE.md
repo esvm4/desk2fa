@@ -595,3 +595,42 @@ Review the encryption/vault design.
 Give me the exact commands to install, test, import my Aegis JSON, and run the application.
 
 Do not merely provide pseudocode. Actually implement the complete project.
+
+---
+
+<!-- ADDENDUM: local environment notes added during setup, not part of the original spec. -->
+
+## Local environment notes (this machine)
+
+**Install state**
+- Repo: `C:\Users\PC\Documents\desk2fa`, venv at `.venv`, installed editable (`pip install -e .`).
+- Entry point: `.venv\Scripts\otp.exe` (console script `otp` → `otp.cli:main`).
+- `run.py` at repo root also works without installing (adds `src/` to `sys.path`).
+
+**Global `otp` command**
+- Shim: `C:\Users\PC\AppData\Local\Python\bin\otp.cmd` → hardcoded call to `.venv\Scripts\otp.exe %*`.
+- That dir is already on the user PATH, so `otp` resolves in new and existing terminals.
+- If the repo moves or is renamed, the shim breaks; recreate it or put `.venv\Scripts` on PATH.
+
+**Vault location**
+- Default: `C:\Users\PC\.local\share\otp-cli\vault` (respects `XDG_DATA_HOME`).
+- Format: JSON envelope with `version`, `kdf` (scrypt n=131072, r=8, p=1, len=32), 16-byte salt, 12-byte nonce, base64 AES-256-GCM ciphertext. Encrypted payload is JSON.
+- Contains 11 TOTP accounts imported from the Aegis plaintext export.
+
+**Password prompt cannot be automated (important)**
+- `getpass.getpass()` on Windows reads the real console, not piped stdin.
+- Piping `y\n<password>\n` into `otp import` / any vault command hangs at the prompt.
+- Always run password-prompting commands in an interactive terminal (user types them; e.g. via a `!`-prefixed command). Never try to pass the password via argv, env var, or pipe — the CLI deliberately has no such flag.
+
+**Known gaps**
+- Bare `otp <name>` is NOT supported: argparse rejects it. Use `otp show <name>` (or `otp show <name> --plain`).
+- No `tests/` directory exists; `.gitignore` lists `tests/`, so the "39 tests passing" claim in `IMPLEMENTATION.md` is unverified. Re-create tests before trusting test counts.
+- Code targets Linux. On Windows `os.fchmod`/`os.chmod` are effectively no-ops, so vault file permissions (0600/0700) are NOT enforced here. Run on Linux for the real security model.
+
+**Aegis export shape observed** (Aegis plaintext JSON v1)
+- Top level: `{ "version", "header", "db": { "version", "entries", "groups", "icons_optimized" } }`.
+- Each entry: `type`, `name`, `issuer`, `uuid`, `info: { secret, algo, digits, period }`.
+- Parser reads `data["db"]["entries"]` with a fallback to `data["entries"]`.
+- Observed export: 11 entries, all `totp` / `SHA1` / 6 digits / 30s, all with UUIDs; parsed with 0 errors.
+
+**Do not store:** the vault password, OTP secrets, or generated codes in this file or any log.

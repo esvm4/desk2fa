@@ -42,6 +42,21 @@ def prompt_password(new_vault: bool = False) -> str:
         return getpass.getpass("Vault password: ")
 
 
+def print_ambiguous(matches: List[OTPEntry], entries: List[OTPEntry], command: str) -> None:
+    """List ambiguous matches using their vault position numbers.
+
+    Identities are not unique (two accounts may share the same issuer), so the
+    selectable number is the account's position in the vault listing.
+    """
+    match_ids = {id(entry) for entry in matches}
+    print("Multiple matching accounts:\n")
+    for idx, entry in enumerate(entries, 1):
+        if id(entry) in match_ids:
+            issuer_str = f" ({entry.issuer})" if entry.issuer and entry.issuer != entry.name else ""
+            print(f"{idx}. {entry.name}{issuer_str}")
+    print(f"\nUse: otp {command} <number>   (numbers as shown by 'otp list')")
+
+
 def cmd_import(args):
     """Import entries from Aegis export file."""
     file_path = Path(args.file)
@@ -100,16 +115,30 @@ def cmd_import(args):
             return 1
 
     # Merge entries, detecting duplicates by UUID
-    existing_uuids = {e.uuid for e in existing_entries if e.uuid}
+    by_uuid = {e.uuid: e for e in existing_entries if e.uuid}
     added = []
+    updated = []
     skipped = []
 
     for entry in entries:
-        if entry.uuid in existing_uuids:
-            skipped.append(entry.name)
-        else:
+        existing = by_uuid.get(entry.uuid) if entry.uuid else None
+
+        if existing is None:
             added.append(entry)
             existing_entries.append(entry)
+            if entry.uuid:
+                by_uuid[entry.uuid] = entry
+        elif args.update:
+            # Labels and token parameters may have changed since the last
+            # import (e.g. the identity switched from account name to issuer).
+            existing.name = entry.name
+            existing.issuer = entry.issuer
+            existing.algorithm = entry.algorithm
+            existing.digits = entry.digits
+            existing.period = entry.period
+            updated.append(entry)
+        else:
+            skipped.append(entry)
 
     # Save vault
     try:
@@ -122,8 +151,10 @@ def cmd_import(args):
     # Report results
     if added:
         print(f"\nImported {len(added)} accounts")
+    if updated:
+        print(f"Updated {len(updated)} existing accounts")
     if skipped:
-        print(f"Skipped {len(skipped)} duplicate accounts")
+        print(f"Skipped {len(skipped)} duplicate accounts (use --update to refresh)")
 
     if is_new_vault:
         print(f"\nVault created at: {vault_path}")
@@ -155,6 +186,23 @@ def cmd_list(args):
         print("Vault is empty")
         return 0
 
+    # Column widths sized to the vault itself so short names don't leave a
+    # gaping hole, and numbers stay aligned once the list reaches double digits.
+    idx_width = len(str(len(entries)))
+    name_width = min(max(len(e.name) for e in entries), 40)
+    code_width = max(e.digits for e in entries)
+
+    def render(idx: int, entry: OTPEntry, code: str, remaining: int,
+               color: str = "", reset: str = "") -> str:
+        name = entry.name
+        if len(name) > name_width:
+            name = name[:name_width - 3] + "..."
+        code_field = " " * (code_width - len(code)) + color + code + reset
+        return f"{idx:>{idx_width}}. {name:<{name_width}}  {code_field}   {remaining:2d}s"
+
+    def render_error(idx: int, entry: OTPEntry) -> str:
+        return f"{idx:>{idx_width}}. {entry.name:<{name_width}}  {'[error]':>{code_width}}"
+
     # Live mode: refresh every second
     if args.live and not getattr(args, 'no_live', False):
         try:
@@ -175,9 +223,9 @@ def cmd_list(args):
                             color = "\033[92m"  # Green
                         reset = "\033[0m"
 
-                        print(f"{idx}. {entry.name:<25} {color}{code}{reset}   {remaining:2d}s")
+                        print(render(idx, entry, code, remaining, color, reset))
                     except Exception:
-                        print(f"{idx}. {entry.name:<25} [error]")
+                        print(render_error(idx, entry))
 
                 print()
                 sys.stdout.flush()
@@ -193,9 +241,9 @@ def cmd_list(args):
         try:
             code = generate_totp(entry)
             remaining = get_remaining_time(entry)
-            print(f"{idx}. {entry.name:<25} {code}   {remaining:2d}s")
+            print(render(idx, entry, code, remaining))
         except Exception:
-            print(f"{idx}. {entry.name:<25} [error]")
+            print(render_error(idx, entry))
 
     print()
     return 0
@@ -240,11 +288,7 @@ def cmd_show(args):
             return 1
 
         if len(matches) > 1:
-            print(f"Multiple matching accounts:\n")
-            for idx, entry in enumerate(matches, 1):
-                issuer_str = f" — {entry.issuer}" if entry.issuer else ""
-                print(f"{idx}. {entry.name}{issuer_str}")
-            print(f"\nUse: otp <number>")
+            print_ambiguous(matches, entries, "show")
             return 1
 
         entry = matches[0]
@@ -326,24 +370,29 @@ def cmd_remove(args):
 
     # Find matching entry
     query = args.name.lower()
-    matches = [
-        e for e in entries
-        if query in e.name.lower() or (e.issuer and query in e.issuer.lower())
-    ]
 
-    if not matches:
-        print(f"Error: no account matching '{args.name}'", file=sys.stderr)
-        return 1
+    # A number selects the account by its position in 'otp list'
+    if query.isdigit():
+        num = int(query)
+        if not 1 <= num <= len(entries):
+            print(f"Error: invalid number {num}. Use 1-{len(entries)}", file=sys.stderr)
+            return 1
+        entry = entries[num - 1]
+    else:
+        matches = [
+            e for e in entries
+            if query in e.name.lower() or (e.issuer and query in e.issuer.lower())
+        ]
 
-    if len(matches) > 1:
-        print(f"Multiple matching accounts:\n")
-        for idx, entry in enumerate(matches, 1):
-            issuer_str = f" — {entry.issuer}" if entry.issuer else ""
-            print(f"{idx}. {entry.name}{issuer_str}")
-        print(f"\nUse: otp remove <number>")
-        return 1
+        if not matches:
+            print(f"Error: no account matching '{args.name}'", file=sys.stderr)
+            return 1
 
-    entry = matches[0]
+        if len(matches) > 1:
+            print_ambiguous(matches, entries, "remove")
+            return 1
+
+        entry = matches[0]
 
     print(f"Remove account '{entry.name}'? [y/N]: ", end='')
     response = input().strip().lower()
@@ -535,6 +584,11 @@ def main():
     # Import command
     import_parser = subparsers.add_parser('import', help='Import from Aegis export')
     import_parser.add_argument('file', help='Path to Aegis JSON export file')
+    import_parser.add_argument(
+        '--update',
+        action='store_true',
+        help='Refresh identity/parameters of existing accounts (matched by UUID)'
+    )
 
     # List command
     list_parser = subparsers.add_parser('list', help='List all accounts')

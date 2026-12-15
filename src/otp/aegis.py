@@ -57,12 +57,17 @@ def _parse_entry(entry: dict) -> OTPEntry:
     if otp_type_str != 'totp':
         return None
 
-    # Extract fields
-    name = entry.get('name')
-    issuer = entry.get('issuer')
+    # Extract fields.
+    # In Aegis exports the human-readable service name is stored in 'issuer',
+    # while 'name' usually holds the account email address. Prefer the issuer
+    # as the account identity, falling back to the account name when no issuer
+    # is set (e.g. personal or self-hosted entries).
+    name = entry.get('name') or ''
+    issuer = entry.get('issuer') or ''
     info = entry.get('info', {})
 
-    if not name:
+    identity = (issuer.strip() or name.strip())
+    if not identity:
         raise ValueError("Missing account name")
 
     secret = info.get('secret')
@@ -93,8 +98,8 @@ def _parse_entry(entry: dict) -> OTPEntry:
     entry_uuid = entry.get('uuid')
 
     return OTPEntry(
-        name=name,
-        issuer=issuer,
+        name=identity,
+        issuer=issuer or None,
         secret=secret,
         otp_type=OTPType.TOTP,
         algorithm=algorithm,
