@@ -32,12 +32,14 @@ def generate_totp(entry: OTPEntry, timestamp: Optional[float] = None) -> str:
     if not digest:
         raise ValueError(f"Unsupported algorithm: {entry.algorithm}")
 
-    # pyotp warns for secrets under 128 bits. Many services (GitHub, some
-    # banks) issue shorter secrets, which are still valid for TOTP, so the
-    # warning is suppressed for the object we build rather than shown on
-    # every listing. The code is generated the same either way.
+    # Some pyotp versions warn for secrets under 128 bits; many services
+    # (GitHub, some banks) issue shorter secrets which are still valid for
+    # TOTP. The warning class is not present in every pyotp version, so
+    # suppress it only when it exists (getattr guard keeps this compatible).
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", pyotp.InsecureSecretWarning)
+        insecure_warning = getattr(pyotp, "InsecureSecretWarning", None)
+        if insecure_warning is not None:
+            warnings.simplefilter("ignore", insecure_warning)
         totp = pyotp.TOTP(
             entry.secret,
             digits=entry.digits,
